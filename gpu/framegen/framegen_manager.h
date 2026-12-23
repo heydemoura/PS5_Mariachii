@@ -185,6 +185,9 @@ private:
     bool IsFenceSignaled(VkFence fence) const;
     void HarvestSlot0Query(uint32_t qslot);
     void HarvestFollowupQuery();
+#if defined(MARIACHII_LINUX_TITLE) && !defined(MARIACHII_PUBLIC_BUILD)
+    void LogDiag(uint64_t now_ns);
+#endif
     uint32_t ComputeEffectiveMaxGenerated(double source_dt_ms) const;
     void DrainReadySemaphore(VkSemaphore ready_sem);
     void ReleaseAcquiredSwapchainImage(uint32_t swap_idx, VkSemaphore acq_sem, VkSemaphore pres_sem);
