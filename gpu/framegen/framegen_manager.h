@@ -234,6 +234,7 @@ private:
     VkSemaphore fused_pres_sems_[kMaxSwapSemaphores]{};
     std::atomic<uint32_t> fused_pending_presents_{0u};
     std::atomic<uint32_t> decoupled_pending_presents_{0u};
+    std::atomic<uint32_t> queued_slots_{0u}; // bit per history slot captured but not presented yet
     std::atomic<uint64_t> fused_gen_seq_{0u};
 
     // Lightweight 8-query GPU timestamp pool:

@@ -474,6 +474,7 @@ void FrameGenManager::Shutdown() {
     consecutive_gpu_busy_drops_.store(0u, std::memory_order_relaxed);
     fused_pending_presents_.store(0u, std::memory_order_relaxed);
     decoupled_pending_presents_.store(0u, std::memory_order_relaxed);
+    queued_slots_.store(0u, std::memory_order_relaxed);
     fused_gen_seq_.store(0u, std::memory_order_relaxed);
     MARIACHII_FG_CHECK_SHUTDOWN();
     initialized_ = false;
@@ -758,13 +759,23 @@ uint32_t FrameGenManager::PickFreeHistorySlot() const {
     const uint32_t fu_prev = followup_prev_idx_.load(std::memory_order_acquire);
     const uint32_t fu_curr = followup_curr_idx_.load(std::memory_order_acquire);
     const uint32_t prev_disp = has_presented_prev_ ? presented_prev_idx_ : UINT32_MAX;
+    // A slot still queued for present owns a signaled ready semaphore. Capturing into it signals that
+    // semaphore twice, and the second present then waits forever. Give up a follow-up's source first.
+    const uint32_t queued = queued_slots_.load(std::memory_order_acquire);
+    uint32_t fallback = capture_cursor_ % kHistoryCount;
+    bool have_fallback = false;
     for (uint32_t attempt = 0u; attempt < kHistoryCount; ++attempt) {
         const uint32_t cand = (capture_cursor_ + attempt) % kHistoryCount;
+        if ((queued & (1u << cand)) != 0u) continue;
         if (cand != fu_prev && cand != fu_curr && cand != prev_disp) {
             return cand;
         }
+        if (!have_fallback) {
+            fallback = cand;
+            have_fallback = true;
+        }
     }
-    return capture_cursor_ % kHistoryCount;
+    return fallback;
 }
 
 bool FrameGenManager::TryRecordFusedSlot0(VkCommandBuffer primary_cb, VkImage src_rt,
@@ -1123,6 +1134,7 @@ bool FrameGenManager::RecordCaptureRealFrame(VkCommandBuffer primary_cb, VkImage
                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
 
     decoupled_pending_presents_.fetch_add(1u, std::memory_order_acq_rel);
+    queued_slots_.fetch_or(1u << idx, std::memory_order_acq_rel);
     out_hist_slot = idx;
     out_ready_sem = history_ready_sems_[idx];
     return true;
@@ -1134,15 +1146,17 @@ bool FrameGenManager::PresentCapturedFrame(uint32_t hist_slot, VkSemaphore ready
                                            uint64_t& out_done_ns, double& out_pres_ms) {
     struct DecoupledGuard {
         std::atomic<uint32_t>& counter;
-        bool active;
+        std::atomic<uint32_t>& queued;
+        uint32_t slot;
         ~DecoupledGuard() {
-            if (!active) return;
+            if (slot >= kHistoryCount) return;
+            queued.fetch_and(~(1u << slot), std::memory_order_acq_rel);
             uint32_t cur = counter.load(std::memory_order_acquire);
             while (cur > 0u &&
                    !counter.compare_exchange_weak(cur, cur - 1u, std::memory_order_acq_rel)) {
             }
         }
-    } dec_guard{decoupled_pending_presents_, hist_slot < kHistoryCount};
+    } dec_guard{decoupled_pending_presents_, queued_slots_, hist_slot};
 
     out_done_ns = platform::NowNs();
     out_pres_ms = 0.0;
